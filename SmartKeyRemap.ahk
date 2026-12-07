@@ -481,7 +481,7 @@ OnAddRuleClick(*) {
         MsgBox("单键直替模式下，触发好键与目标坏键不能是同一个键！", "提示", "Icon!")
         return
     }
-    if (g_DdlMode.Value = 1 && StrLower(src) = StrLower(Trim(g_Settings["layer_key"]))) {
+    if (g_DdlMode.Value = 1 && IsConfiguredLayerKey(src, ParseLayerKeys(g_Settings["layer_key"]))) {
         MsgBox("组合层模式下，触发好键不能与层修饰键 (" . g_Settings["layer_key"] . ") 相同！请选择其他好键。", "提示", "Icon!")
         return
     }

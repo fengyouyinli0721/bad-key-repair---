@@ -9,6 +9,7 @@
 ; ==============================================================================
 
 global g_RegisteredHotkeys := []   ; 数组项: Map("hk", hotkeyStr, "layer", bool)
+global g_HeldLayerMods := Map()    ; keyName -> true (支持多个层主键同时有效，如 RAlt, CapsLock)
 global g_LayerHeld := false
 global g_LayerUsed := false
 global g_LastLayerTapTick := 0
@@ -17,6 +18,28 @@ global g_CapsToggleLatch := false
 
 ; 防止抑制 RAlt / LWin 等修饰键时系统自动注入多余的 Ctrl 掩码事件
 A_MenuMaskKey := "vkE8"
+
+ParseLayerKeys(rawStr) {
+    keys := []
+    seen := Map()
+    for part in StrSplit(rawStr, ",") {
+        k := Trim(part)
+        if (k != "" && !seen.Has(StrLower(k))) {
+            seen[StrLower(k)] := true
+            keys.Push(k)
+        }
+    }
+    return keys
+}
+
+IsConfiguredLayerKey(keyName, layerKeys) {
+    low := StrLower(Trim(keyName))
+    for k in layerKeys {
+        if (StrLower(k) = low)
+            return true
+    }
+    return false
+}
 
 NormalizeSourceTrigger(srcKey) {
     s := Trim(srcKey)
@@ -39,6 +62,8 @@ ToggleCapsLockClean(*) {
         return
     g_CapsToggleLatch := true
     g_LayerUsed := true
+    if GetKeyState("LAlt")
+        Send "{Blind}{vkE8}"
     newState := !GetKeyState("CapsLock", "T")
     SetCapsLockState(newState)
     ToolTip(newState ? "🔤 大写锁定：已开启 (CAPS ON)" : "🔡 大写锁定：已关闭 (caps off)")
@@ -71,42 +96,56 @@ IsLayerContextActive(*) {
 }
 
 ReleaseAllHeldTargets() {
-    global g_LayerHeld, g_LayerUsed, g_HeldLayerTargets, g_CapsToggleLatch
+    global g_HeldLayerMods, g_LayerHeld, g_LayerUsed, g_HeldLayerTargets, g_CapsToggleLatch
+    g_HeldLayerMods.Clear()
     g_LayerHeld := false
     g_LayerUsed := false
     g_CapsToggleLatch := false
     for originKey, targetKey in g_HeldLayerTargets {
         try {
             SetKeyDelay -1
-            Send "{Blind}{" . targetKey . " Up}"
+            Send "{Blind!}{" . targetKey . " Up}"
         }
     }
     g_HeldLayerTargets.Clear()
 }
 
-OnLayerModDown(*) {
-    global g_LayerHeld, g_LayerUsed
-    if !g_LayerHeld {
+MakeLayerModDownHandler(modKey) {
+    fn(*) {
+        global g_HeldLayerMods, g_LayerHeld, g_LayerUsed
+        low := StrLower(modKey)
+        if !g_LayerHeld
+            g_LayerUsed := false
+        g_HeldLayerMods[low] := true
         g_LayerHeld := true
-        g_LayerUsed := false
     }
+    return fn
 }
 
-OnLayerModUp(*) {
-    global g_LayerHeld, g_LayerUsed, g_LastLayerTapTick, g_Settings
-    wasUsed := g_LayerUsed
-    ReleaseAllHeldTargets()
+MakeLayerModUpHandler(modKey) {
+    fn(*) {
+        global g_HeldLayerMods, g_LayerHeld, g_LayerUsed, g_LastLayerTapTick, g_Settings
+        low := StrLower(modKey)
+        if g_HeldLayerMods.Has(low)
+            g_HeldLayerMods.Delete(low)
+        if (g_HeldLayerMods.Count > 0)
+            return
 
-    ; 若未触发任何层组合键，且开启了双击层键切换大小写
-    if (!wasUsed && g_Settings["layer_double_tap_toggle"] = "1") {
-        now := A_TickCount
-        if (now - g_LastLayerTapTick <= 350) {
-            SetCapsLockState !GetKeyState("CapsLock", "T")
-            g_LastLayerTapTick := 0
-        } else {
-            g_LastLayerTapTick := now
+        wasUsed := g_LayerUsed
+        ReleaseAllHeldTargets()
+
+        ; 若未触发任何层组合键，且开启了双击层键切换大小写
+        if (!wasUsed && g_Settings["layer_double_tap_toggle"] = "1") {
+            now := A_TickCount
+            if (now - g_LastLayerTapTick <= 350) {
+                SetCapsLockState !GetKeyState("CapsLock", "T")
+                g_LastLayerTapTick := 0
+            } else {
+                g_LastLayerTapTick := now
+            }
         }
     }
+    return fn
 }
 
 MakeSingleDownHandler(targetKey) {
@@ -132,7 +171,10 @@ MakeLayerDownHandler(originKey, targetKey) {
         g_LayerUsed := true
         g_HeldLayerTargets[originKey] := tok
         SetKeyDelay -1
-        Send "{Blind}{" . tok . " DownR}"
+        ; 若左Alt处于物理穿透按下状态，发送 vkE8 抑制菜单激活，再使用 {Blind!} 剥离 Alt 状态以输出纯净字符（并保留 Shift/Ctrl）
+        if GetKeyState("LAlt")
+            Send "{Blind}{vkE8}"
+        Send "{Blind!}{" . tok . " DownR}"
     }
     return fn
 }
@@ -146,7 +188,7 @@ MakeLayerUpHandler(originKey, targetKey) {
         if g_HeldLayerTargets.Has(originKey)
             g_HeldLayerTargets.Delete(originKey)
         SetKeyDelay -1
-        Send "{Blind}{" . tok . " Up}"
+        Send "{Blind!}{" . tok . " Up}"
     }
     return fn
 }
@@ -180,9 +222,9 @@ ApplyRemapRules(rules, settings) {
     UnregisterAllRemaps()
 
     hasLayerRule := false
-    layerKey := Trim(settings["layer_key"])
+    layerKeys := ParseLayerKeys(settings["layer_key"])
     for r in rules {
-        if (r["enabled"] && StrLower(Trim(r["mode"])) = "layer" && StrLower(Trim(r["source"])) != StrLower(layerKey)) {
+        if (r["enabled"] && StrLower(Trim(r["mode"])) = "layer" && !IsConfiguredLayerKey(r["source"], layerKeys)) {
             hasLayerRule := true
             break
         }
@@ -201,8 +243,8 @@ ApplyRemapRules(rules, settings) {
         if (src = "" || dst = "")
             continue
 
-        if (mode = "layer" && StrLower(src) = StrLower(layerKey)) {
-            errors.Push("自锁冲突已拦截: 层模式下触发好键不能与层修饰键 " . layerKey . " 相同")
+        if (mode = "layer" && IsConfiguredLayerKey(src, layerKeys)) {
+            errors.Push("自锁冲突已拦截: 层模式下触发好键不能与层修饰键 " . src . " 相同")
             continue
         }
         trigKey := mode . ":" . StrLower(src)
@@ -210,8 +252,8 @@ ApplyRemapRules(rules, settings) {
             errors.Push("重复触发键已忽略: [" . mode . "] " . src . " -> " . dst)
             continue
         }
-        if (mode = "single" && hasLayerRule && StrLower(src) = StrLower(layerKey)) {
-            errors.Push("冲突规则已忽略: 单键规则不能占用当前层修饰键 " . layerKey)
+        if (mode = "single" && hasLayerRule && IsConfiguredLayerKey(src, layerKeys)) {
+            errors.Push("冲突规则已忽略: 单键规则不能占用当前层修饰键 " . src)
             continue
         }
         seenTriggers[trigKey] := true
@@ -249,17 +291,19 @@ ApplyRemapRules(rules, settings) {
         }
     }
 
-    if (hasLayerRule && layerKey != "") {
-        try {
-            HotIf
-            hkModDown := "$*" . layerKey
-            hkModUp := "$*" . layerKey . " up"
-            Hotkey hkModDown, OnLayerModDown, "On S0"
-            Hotkey hkModUp, OnLayerModUp, "On S0"
-            g_RegisteredHotkeys.Push(Map("hk", hkModDown, "layer", false))
-            g_RegisteredHotkeys.Push(Map("hk", hkModUp, "layer", false))
-        } catch as err {
-            errors.Push("层修饰键 " . layerKey . " 注册失败: " . err.Message)
+    if (hasLayerRule && layerKeys.Length > 0) {
+        for lk in layerKeys {
+            try {
+                HotIf
+                hkModDown := (StrLower(lk) = "lalt") ? ("$~*" . lk) : ("$*" . lk)
+                hkModUp := (StrLower(lk) = "lalt") ? ("$~*" . lk . " up") : ("$*" . lk . " up")
+                Hotkey hkModDown, MakeLayerModDownHandler(lk), "On S0"
+                Hotkey hkModUp, MakeLayerModUpHandler(lk), "On S0"
+                g_RegisteredHotkeys.Push(Map("hk", hkModDown, "layer", false))
+                g_RegisteredHotkeys.Push(Map("hk", hkModUp, "layer", false))
+            } catch as err {
+                errors.Push("层修饰键 " . lk . " 注册失败: " . err.Message)
+            }
         }
     }
 
