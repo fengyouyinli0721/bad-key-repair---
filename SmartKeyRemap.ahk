@@ -271,20 +271,40 @@ GetStartupShortcutPath() {
     return A_Startup . "\SmartKeyRemap.lnk"
 }
 
+GetStartupApprovalKey() {
+    return "HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder"
+}
+
 IsStartupEnabled() {
-    return FileExist(GetStartupShortcutPath()) ? true : false
+    if !FileExist(GetStartupShortcutPath())
+        return false
+    ; 快捷方式存在时仍可能被任务管理器或自启管理器禁用。
+    approval := RegRead(GetStartupApprovalKey(), "SmartKeyRemap.lnk", "")
+    ; AutoHotkey 将 REG_BINARY 返回为十六进制字符串。
+    if RegExMatch(approval, "i)^[0-9a-f]{2}")
+        return (Integer("0x" . SubStr(approval, 1, 2)) & 1) = 0
+    return true
 }
 
 SetStartupEnabled(enable) {
+    global g_ChkStartup
     lnk := GetStartupShortcutPath()
-    if enable {
-        targetExe := A_IsCompiled ? A_ScriptFullPath : A_AhkPath
-        args := A_IsCompiled ? "" : ('"' . A_ScriptFullPath . '"')
-        FileCreateShortcut(targetExe, lnk, A_ScriptDir, args, "SmartKeyRemap 坏键转移与外接键盘自动旁路")
-    } else {
-        if FileExist(lnk)
-            FileDelete(lnk)
+    try {
+        if enable {
+            targetExe := A_IsCompiled ? A_ScriptFullPath : A_AhkPath
+            args := A_IsCompiled ? "" : ('"' . A_ScriptFullPath . '"')
+            FileCreateShortcut(targetExe, lnk, A_ScriptDir, args, "SmartKeyRemap 坏键转移与外接键盘自动旁路")
+            ; 显式恢复启用状态；仅重建快捷方式不会清除已有的禁用标记。
+            RegWrite("020000000000000000000000", "REG_BINARY", GetStartupApprovalKey(), "SmartKeyRemap.lnk")
+        } else {
+            if FileExist(lnk)
+                FileDelete(lnk)
+        }
+    } catch as err {
+        MsgBox("无法更新开机自启：`n" . err.Message, "SmartKeyRemap 自启设置", "Icon!")
     }
+    if IsObject(g_ChkStartup)
+        g_ChkStartup.Value := IsStartupEnabled() ? 1 : 0
 }
 
 ; ==============================================================================
@@ -313,6 +333,7 @@ ShowConfigGui(*) {
         try {
             RefreshGuiBanner()
             RefreshRulesListView()
+            g_ChkStartup.Value := IsStartupEnabled() ? 1 : 0
             g_Gui.Show()
             return
         }
