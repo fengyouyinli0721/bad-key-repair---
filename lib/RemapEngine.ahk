@@ -32,6 +32,33 @@ ParseLayerKeys(rawStr) {
     return keys
 }
 
+; Windows 的旧扫描码映射在 AHK 之前生效：物理右 Alt 可能已经变成 CapsLock。
+; 保留配置中的 RAlt，同时按现有系统映射补充实际收到的键；不修改系统注册表。
+ResolveLayerKeys(rawStr, scancodeMap := unset) {
+    keys := ParseLayerKeys(rawStr)
+    if !IsConfiguredLayerKey("RAlt", keys)
+        return keys
+    if !IsSet(scancodeMap)
+        scancodeMap := RegRead("HKLM\SYSTEM\CurrentControlSet\Control\Keyboard Layout", "Scancode Map", "")
+    if !RegExMatch(scancodeMap, "i)^[0-9a-f]+$") || StrLen(scancodeMap) < 32 || Mod(StrLen(scancodeMap), 8)
+        return keys
+    count := 0
+    Loop 4
+        count += Integer("0x" . SubStr(scancodeMap, 17 + (A_Index - 1) * 2, 2)) << ((A_Index - 1) * 8)
+    available := (StrLen(scancodeMap) - 24) // 8
+    if count < 2 || count > available
+        return keys
+    Loop count - 1 {
+        entry := StrUpper(SubStr(scancodeMap, 25 + (A_Index - 1) * 8, 8))
+        if SubStr(entry, 5, 4) = "38E0" {
+            if SubStr(entry, 1, 4) = "3A00" && !IsConfiguredLayerKey("CapsLock", keys)
+                keys.Push("CapsLock")
+            break
+        }
+    }
+    return keys
+}
+
 IsConfiguredLayerKey(keyName, layerKeys) {
     low := StrLower(Trim(keyName))
     for k in layerKeys {
@@ -222,7 +249,7 @@ ApplyRemapRules(rules, settings) {
     UnregisterAllRemaps()
 
     hasLayerRule := false
-    layerKeys := ParseLayerKeys(settings["layer_key"])
+    layerKeys := ResolveLayerKeys(settings["layer_key"])
     for r in rules {
         if (r["enabled"] && StrLower(Trim(r["mode"])) = "layer" && !IsConfiguredLayerKey(r["source"], layerKeys)) {
             hasLayerRule := true
