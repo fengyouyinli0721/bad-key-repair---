@@ -220,11 +220,20 @@ MakeLayerUpHandler(originKey, targetKey) {
     return fn
 }
 
-MakeComboHandler(targetKey) {
+MakeComboHandler(targetKey, releaseAlt := false) {
     tok := SafeSendKeyToken(targetKey)
     if (StrLower(tok) = "capslock")
         return ToggleCapsLockClean
-    return (*) => (SetKeyDelay(-1), Send("{Blind}{" . tok . "}"))
+    if !releaseAlt
+        return (*) => (SetKeyDelay(-1), Send("{Blind}{" . tok . "}"))
+    fn(*) {
+        SetKeyDelay -1
+        ; 组合键含 Alt 时：先用菜单掩码键取消 Alt 菜单激活，再用 {Blind!} 释放 Alt（保留 Shift/Ctrl 盲传）
+        if GetKeyState("LAlt") || GetKeyState("RAlt")
+            Send "{Blind}{vkE8}"
+        Send "{Blind!}{" . tok . "}"
+    }
+    return fn
 }
 
 UnregisterAllRemaps() {
@@ -305,7 +314,7 @@ ApplyRemapRules(rules, settings) {
             } else if (mode = "combo") {
                 HotIf
                 hkCombo := (InStr(src, "&") || SubStr(src, 1, 1) = "$") ? src : ("$" . src)
-                Hotkey hkCombo, MakeComboHandler(dst), "On S0"
+                Hotkey hkCombo, MakeComboHandler(dst, InStr(src, "!") > 0), "On S0"
                 g_RegisteredHotkeys.Push(Map("hk", hkCombo, "layer", false))
                 if (StrLower(SafeSendKeyToken(dst)) = "capslock") {
                     hkComboUp := hkCombo . " up"
